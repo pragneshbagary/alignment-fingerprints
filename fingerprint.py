@@ -1,44 +1,3 @@
-"""Per-dimension alignment fingerprint for linear reward functions.
-
-TAC (Muslimani et al., 2025/2026) compares the trajectory ranking induced by
-a reward function against a human's ranking and reports a single Kendall
-tau-b number. This module decomposes that number across the reward's feature
-dimensions, so instead of "alignment is 0.7" you get "which component of the
-reward is helping or hurting agreement with the human".
-
-Two decompositions are implemented:
-
-1. univariate_fingerprint: tau-b between each feature alone and the human
-   preferences. Cheap, but inherits the classic failure of univariate
-   screening: a feature that merely correlates with a truly-aligned feature
-   looks aligned itself.
-
-2. shapley_fingerprint: exact Shapley attribution of TAC over the reward
-   dimensions (2^8 subsets, computed exactly). Shapley values sum to the
-   aggregate TAC by construction, giving an additive decomposition that
-   handles correlated features in a principled way.
-
-Findings status, checked across three independently regenerated trajectory
-datasets:
-
-- Robust: the Shapley fingerprint localizes sign-flipped reward dimensions
-  (8/8 on std-scaled features, 5/8 unscaled, failures tracking dimensions the
-  labels barely encode), including flips that leave scalar TAC near 1.0. It
-  also corrects a real sign confound in univariate screening (crash appears
-  preferred univariately because corr(crash, main_eng) = -0.61).
-- Negative: omission detection fails. A zero-weight dimension gets a Shapley
-  value of exactly 0 by construction, and the |univariate| - |shapley|
-  heuristic degenerates to flagging the same dimension regardless of which
-  one was zeroed.
-- No claim is made about the learned reward's fingerprint vs its cosine
-  recovery: scaled Soft-TAC recovery is dataset-unstable (0.70 to 0.96 across
-  regenerations), and when recovery is poor the fingerprint diverges with it.
-
-Everything runs on one pipeline: trajectories.npz (or --data PATH), a
-fixed w_star, the labeling rule above, and the Soft-TAC trainer
-(seed 42, alpha 1.0, 500 epochs, lr 0.05).
-"""
-
 import math
 
 import numpy as np
@@ -50,13 +9,10 @@ FEATURE_NAMES = ["progress", "d_speed", "d_tilt", "d_legs",
 W_STAR = np.array([-2.0, -0.5, -1.0, 1.0, -0.1, -0.1, -5.0, 5.0],
                   dtype=np.float64)
 
-
-# ---------------------------------------------------------------- data
-
 def load_phi(path="trajectories.npz", scale=False):
     Phi = np.load(path)["Phi"].astype(np.float64)
     if scale:
-        Phi = Phi / Phi.std(axis=0)      # divide by std only, no centering
+        Phi = Phi / Phi.std(axis=0) 
     return Phi
 
 
@@ -70,8 +26,6 @@ def label(dPhi, w_star):
     """Preference labels in {-1, 0, +1}, same rule as label_pairs()."""
     return np.sign(dPhi @ w_star)
 
-
-# ---------------------------------------------------------------- tau-b / TAC
 
 def tau_b(pred, y):
     """Kendall tau-b between two preference vectors over the same pairs.
@@ -92,13 +46,9 @@ def tau_b(pred, y):
 def tac(w, dPhi, y):
     return tau_b(np.sign(dPhi @ w), y)
 
-
-# ---------------------------------------------------------------- fingerprints
-
 def univariate_fingerprint(dPhi, y):
-    """tau-b of each feature alone against the human preferences.
-
-    A property of the dataset and labels only; no candidate reward involved.
+    """ tau-b of each feature alone against the human preferences.
+    returns an 8-vector of tau-b values, one per feature.
     """
     return np.array([tau_b(np.sign(dPhi[:, k]), y)
                      for k in range(dPhi.shape[1])])
@@ -128,14 +78,11 @@ def shapley_fingerprint(w, dPhi, y):
     return shap, v[2 ** d - 1]
 
 
-# ---------------------------------------------------------------- training
-
 def softtac_loss(w, dPhi, y, alpha):
     return 1 - torch.mean(y * torch.tanh(alpha * (dPhi @ w)))
 
 
 def train_soft_tac(dPhi, y, seed=42, alpha=1.0, epochs=500, lr=0.05):
-    """Soft-TAC trainer; losses only ever see Phi_i - Phi_j."""
     dPhi_t = torch.tensor(dPhi, dtype=torch.float32)
     y_t = torch.tensor(y, dtype=torch.float32)
     torch.manual_seed(seed)
@@ -153,9 +100,6 @@ def recovery(w, w_star):
     w = np.asarray(w, dtype=np.float64)
     ws = np.asarray(w_star, dtype=np.float64)
     return float(w @ ws / (np.linalg.norm(w) * np.linalg.norm(ws)))
-
-
-# ---------------------------------------------------------------- reporting
 
 def print_fingerprint_table(rows, header):
     """rows: list of (label, 8-vector). Prints one column per feature."""
@@ -180,7 +124,6 @@ def run_experiments(scale, data="trajectories.npz"):
     print(f"\ntrajectories: {len(Phi)}   pairs: {n_pairs}   "
           f"tied labels: {int(np.sum(y == 0))}")
 
-    # feature correlations across the pool (context for the univariate rows)
     corr = np.corrcoef(Phi.T)
     print("\nfeature correlation matrix (|r| >= 0.5 flagged with *):")
     print(f"{'':>10}" + "".join(f"{n[:9]:>10}" for n in FEATURE_NAMES))
@@ -192,7 +135,6 @@ def run_experiments(scale, data="trajectories.npz"):
         print(f"{name:>10}" + cells)
     print()
 
-    # ---- part 1: anatomy of the labels themselves
     print("part 1: fingerprint of w_star against its own labels")
     print("(scalar TAC is 1.0 by construction and says nothing; the")
     print("decomposition shows which dimensions actually carry the ranking)\n")
@@ -203,7 +145,6 @@ def run_experiments(scale, data="trajectories.npz"):
     print(f"scalar TAC(w_star) = {tac_star:.4f}   "
           f"shapley sum = {shap_star.sum():.4f} (additivity check)\n")
 
-    # ---- part 2: learned reward, descriptive sanity check only
     print("part 2: Soft-TAC learned reward (seed 42), descriptive only")
     print("(no cross-metric claim here: scaled recovery is dataset-unstable,")
     print("0.70 to 0.96 across regenerated trajectory pools, and when recovery")
@@ -217,7 +158,6 @@ def run_experiments(scale, data="trajectories.npz"):
          ("shapley learned", shap_l),
          ("difference", shap_l - shap_star)], "")
 
-    # ---- part 3: localization, sign-flip one dimension of w_star
     print("part 3: localization test, one dimension of w_star sign-flipped")
     print("(the flipped dimension should get the most negative shapley value;")
     print("scalar TAC only says that something is wrong, not what)\n")
@@ -239,7 +179,6 @@ def run_experiments(scale, data="trajectories.npz"):
               f"{runner:>16} | {'yes' if hit else 'NO'}")
     print(f"\nlocalized {hits}/8 sign flips\n")
 
-    # ---- part 4: zeroed dimension (omission), a negative result
     print("part 4: omission test, one dimension of w_star zeroed. this is a")
     print("NEGATIVE result: a zero-weight dimension never changes any")
     print("coalition, so its shapley value is exactly 0 by construction and")

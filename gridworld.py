@@ -1,43 +1,3 @@
-"""Controllable-correlation gridworld for the alignment fingerprint.
-
-The LunarLander results ride on one fixed correlation structure (physics and
-DQN checkpoints decide it). This file provides a second environment where
-feature correlation is a knob, to answer two questions the fixed dataset
-cannot:
-
-1. At what correlation does univariate screening start crediting a worthless
-   feature (the crash sign-confound, generalized to a curve)?
-2. How far does Shapley localization survive as correlation grows, and where
-   does spurious reward on a correlated feature become unidentifiable from
-   preferences alone?
-
-Environment: 9x9 deterministic gridworld, start (0,4), goal (8,4). Features
-per step, summed into an undiscounted Phi exactly like the LunarLander
-pipeline:
-
-    [step, item_a, item_b, hazard, goal]
-
-step counts every move, items are consumed on pickup, hazard tiles fire on
-every entry, goal is a terminal 0/1. All features are near-unit scale by
-construction, which isolates the correlation variable from the feature-scale
-variable that dominates the unscaled LunarLander labels.
-
-Correlation knob: a mixing fraction m controls what share of B items sit on
-the same tiles as A items. m=0 puts all B in the opposite region of the grid
-(policies collect one or the other, correlation low or negative); m=1
-co-locates every B with an A (collecting one means collecting the other,
-correlation near 1). Behavior diversity comes from a family of noisy
-waypoint-walking policies with varying region bias, the gridworld analogue
-of the DQN checkpoint skill buckets.
-
-Ground truth w_star_grid values A, penalizes hazards and steps, rewards the
-goal, and gives item B weight 0: B is worthless to the human.
-
-A final section repeats the curves on synthetic Phi vectors drawn from a
-chosen covariance, sweeping correlation continuously: the gridworld grounds
-the effect in an environment, the synthetic sweep gives the clean curve.
-"""
-
 import numpy as np
 
 from fingerprint import (label, pair_diffs, shapley_fingerprint, tac,
@@ -51,9 +11,7 @@ W_SPURIOUS = np.array([-0.2, 2.0, 2.0, -3.0, 5.0], dtype=np.float64)
 SIZE = 9
 START = (0, 4)
 GOAL = (8, 4)
-# tight enough that noisy walkers time out regularly, so the goal feature
-# has variance in every pool (a zero-variance feature is unrecoverable,
-# the same coverage failure the random-policy LunarLander dataset had)
+
 STEP_CAP = 35
 
 MIX_LEVELS = [0.0, 0.17, 0.33, 0.5, 0.67, 1.0]
@@ -62,8 +20,6 @@ N_ITEMS = 6
 N_HAZARDS = 5
 SEED = 7
 
-
-# ---------------------------------------------------------------- environment
 
 def build_layout(m, rng):
     """Place items and hazards. m = fraction of B items co-located with A.
@@ -106,9 +62,8 @@ def step_toward(pos, target, rng, eps):
 
 
 def walk(layout, rng):
-    """One episode with a randomly parameterized waypoint policy -> Phi."""
     n_way = int(rng.integers(0, 4))
-    beta = rng.uniform()                  # region bias: A tiles vs B tiles
+    beta = rng.uniform()
     eps = float(rng.choice([0.0, 0.1, 0.2, 0.5, 0.6]))
 
     waypoints = []
@@ -147,11 +102,7 @@ def generate_pool(m, seed):
     layout = build_layout(m, rng)
     return np.stack([walk(layout, rng) for _ in range(N_EPISODES)])
 
-
-# ---------------------------------------------------------------- analysis
-
 def localization_rate(w_star, dPhi, y):
-    """Sign-flip each nonzero dim; count argmin-shapley hits."""
     dims = [k for k in range(len(w_star)) if w_star[k] != 0]
     hits = 0
     for k in dims:
@@ -163,11 +114,6 @@ def localization_rate(w_star, dPhi, y):
 
 
 def analyze_pool(Phi, w_star, w_spur, a_idx, b_idx):
-    """One row of the correlation curve for a given trajectory pool.
-
-    a_idx / b_idx are the columns of the valued and the worthless feature
-    (1, 2 in the gridworld, 0, 1 in the synthetic pools).
-    """
     dPhi = pair_diffs(Phi)
     y = label(dPhi, w_star)
     corr_ab = float(np.corrcoef(Phi[:, a_idx], Phi[:, b_idx])[0, 1])
@@ -218,8 +164,6 @@ def run_gridworld():
         results[m] = r
         print_curve_row(f"{m:.2f}", r)
 
-    # full fingerprint table at the highest-correlation pool, as the
-    # second-environment counterpart of the LunarLander tables
     m_hi = MIX_LEVELS[-1]
     r = results[m_hi]
     uni = univariate_fingerprint(r["dPhi"], r["y"])
@@ -234,9 +178,6 @@ def run_gridworld():
           f"shapley sum = {shap_star.sum():.4f} (additivity check)")
     print("(univariate credits worthless B; shapley of the true reward")
     print("gives B exactly 0)\n")
-
-
-# ---------------------------------------------------------------- synthetic
 
 SYN_DIMS = ["dim_a", "dim_b", "dim_c", "dim_d", "dim_e"]
 W_STAR_SYN = np.array([2.0, 0.0, -1.0, 1.0, -0.5], dtype=np.float64)
