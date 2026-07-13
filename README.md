@@ -16,6 +16,37 @@ This repository accompanies the paper "Alignment Fingerprints: Localizing
 Reward Misspecification by Decomposing the Trajectory Alignment
 Coefficient".
 
+## Results
+
+Sign-flip localization on the LunarLander pool (standardized features):
+flipping any one dimension of the hidden ground-truth reward gives that
+dimension the most negative fingerprint value in 8 of 8 cases, including
+the main-engine flip, which moves the scalar TAC by only 0.003 and is
+therefore invisible to the scalar metric.
+
+| flipped dim | scalar TAC | own F_k | next lowest F_k' | localized |
+|-------------|-----------:|--------:|-----------------:|-----------|
+| progress    | 0.290      | -0.526  | -0.007           | yes       |
+| d_speed     | 0.894      | -0.128  | -0.010           | yes       |
+| d_tilt      | 0.842      | -0.176  | -0.004           | yes       |
+| d_legs      | 0.971      | -0.092  | -0.005           | yes       |
+| side_eng    | 0.976      | -0.067  | -0.012           | yes       |
+| main_eng    | 0.997      | -0.019  | +0.022           | yes       |
+| crash       | 0.526      | -0.310  | +0.003           | yes       |
+| safe_land   | 0.525      | -0.465  | +0.002           | yes       |
+
+![Correlation sweeps: univariate credit to a worthless feature, the fingerprint flag on a spurious reward term, and the identifiability boundary](assets/curves.png)
+
+Left: as corr(A, B) grows in the gridworld, the worthless feature B gains
+univariate credit, the fingerprint's flag on a spurious +2 reward term on
+B weakens from clearly negative to positive, and the scalar TAC of the
+spurious reward stays high, so the misspecification becomes invisible to
+the scalar metric. Right: the zero crossing of F_B (the identifiability
+boundary) moves right as the spurious weight grows, from rho of roughly
+0.4 at weight 0.5 to roughly 0.8 at weight 4. More damaging errors stay
+detectable at higher correlation. Bands are one standard deviation over
+five generation seeds.
+
 ## Contents
 
 - `fingerprint.py` implements TAC, the univariate baseline, and the exact
