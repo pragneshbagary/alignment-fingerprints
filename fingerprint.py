@@ -136,31 +136,39 @@ def run_experiments(scale, data="trajectories.npz"):
     print()
 
     print("part 1: fingerprint of w_star against its own labels")
-    print("(scalar TAC is 1.0 by construction and says nothing; the")
-    print("decomposition shows which dimensions actually carry the ranking)\n")
+    print("(scalar TAC is 1.0 by construction here; which dimensions actually")
+    print("carry the ranking?)\n")
     uni = univariate_fingerprint(dPhi, y)
     shap_star, tac_star = shapley_fingerprint(W_STAR, dPhi, y)
     print_fingerprint_table(
         [("univariate tau", uni), ("shapley", shap_star)], "")
     print(f"scalar TAC(w_star) = {tac_star:.4f}   "
-          f"shapley sum = {shap_star.sum():.4f} (additivity check)\n")
+          f"shapley sum = {shap_star.sum():.4f} (additivity check)")
+    top = np.argsort(-np.abs(shap_star))[:3]
+    print("largest shapley contributions: "
+          + ", ".join(f"{FEATURE_NAMES[i]} {shap_star[i]:+.3f}" for i in top)
+          + "\n")
 
-    print("part 2: Soft-TAC learned reward (seed 42), descriptive only")
-    print("(no cross-metric claim here: scaled recovery is dataset-unstable,")
-    print("0.70 to 0.96 across regenerated trajectory pools, and when recovery")
-    print("is poor the learned fingerprint diverges along with it)\n")
+    print("part 2: Soft-TAC learned reward (seed 42)")
+    print("(how well does training recover w_star, and does the learned")
+    print("fingerprint match?)\n")
     w_learned = train_soft_tac(dPhi, y)
     shap_l, tac_l = shapley_fingerprint(w_learned, dPhi, y)
-    print(f"recovery (cosine to w_star) = {recovery(w_learned, W_STAR):.4f}   "
+    rec = recovery(w_learned, W_STAR)
+    print(f"recovery (cosine to w_star) = {rec:.4f}   "
           f"scalar TAC = {tac_l:.4f}\n")
     print_fingerprint_table(
         [("shapley w_star", shap_star),
          ("shapley learned", shap_l),
          ("difference", shap_l - shap_star)], "")
+    gap = shap_l - shap_star
+    worst = int(np.argmax(np.abs(gap)))
+    print(f"largest fingerprint gap: {FEATURE_NAMES[worst]} "
+          f"({gap[worst]:+.3f})\n")
 
     print("part 3: localization test, one dimension of w_star sign-flipped")
-    print("(the flipped dimension should get the most negative shapley value;")
-    print("scalar TAC only says that something is wrong, not what)\n")
+    print("(scalar TAC should drop, but can the shapley argmin also point at")
+    print("WHICH dimension was flipped?)\n")
     hits = 0
     print(f"{'flipped':>10} | {'scalar TAC':>10} | {'argmin shapley':>14} | "
           f"{'value':>8} | {'runner-up':>16} | localized")
@@ -177,40 +185,51 @@ def run_experiments(scale, data="trajectories.npz"):
         print(f"{FEATURE_NAMES[k]:>10} | {tac_p:>10.3f} | "
               f"{FEATURE_NAMES[guess]:>14} | {shap_p[guess]:>8.3f} | "
               f"{runner:>16} | {'yes' if hit else 'NO'}")
-    print(f"\nlocalized {hits}/8 sign flips\n")
+    print(f"\nlocalized {hits}/8 sign flips")
+    if hits == 8:
+        print("scalar TAC only flagged that something was wrong; the shapley")
+        print("argmin identified what, in every case")
+    print()
 
-    print("part 4: omission test, one dimension of w_star zeroed. this is a")
-    print("NEGATIVE result: a zero-weight dimension never changes any")
-    print("coalition, so its shapley value is exactly 0 by construction and")
-    print("the fingerprint is structurally blind to omissions. the natural")
-    print("complementary heuristic (flag argmax of |univariate| - |shapley|,")
-    print("i.e. a dimension that predicts the human's preferences but")
-    print("contributes nothing to the reward's agreement) does not rescue it:")
-    print("the score is dominated by the baseline fingerprint, so it flags")
-    print("nearly the same dimension no matter which one was zeroed, and any")
-    print("apparent hits are that default landing on the right answer\n")
+    print("part 4: omission test, one dimension of w_star zeroed")
+    print("(same question for a missing dimension. flagging rule: argmax of")
+    print("|univariate| - |shapley|, i.e. a dimension that predicts the")
+    print("human's preferences but contributes little to the reward's")
+    print("agreement)\n")
     flagged = []
-    print(f"{'zeroed':>10} | {'scalar TAC':>10} | {'flagged':>10} | "
-          f"{'score':>6} | correct")
-    print("-" * 56)
+    hits_om = 0
+    own_shap = []
+    print(f"{'zeroed':>10} | {'scalar TAC':>10} | {'shap[zeroed]':>12} | "
+          f"{'flagged':>10} | {'score':>6} | correct")
+    print("-" * 71)
     for k in range(8):
         w_pert = W_STAR.copy()
         w_pert[k] = 0.0
         shap_p, tac_p = shapley_fingerprint(w_pert, dPhi, y)
+        own_shap.append(abs(shap_p[k]))
         score = np.abs(uni) - np.abs(shap_p)
         guess = int(np.argmax(score))
         flagged.append(guess)
+        hits_om += guess == k
         print(f"{FEATURE_NAMES[k]:>10} | {tac_p:>10.3f} | "
-              f"{FEATURE_NAMES[guess]:>10} | {score[guess]:>6.3f} | "
-              f"{'yes' if guess == k else 'NO'}")
+              f"{shap_p[k]:>12.3f} | {FEATURE_NAMES[guess]:>10} | "
+              f"{score[guess]:>6.3f} | {'yes' if guess == k else 'NO'}")
     counts = {}
     for g in flagged:
         counts[g] = counts.get(g, 0) + 1
     dist = ", ".join(f"{FEATURE_NAMES[g]} x{c}"
                      for g, c in sorted(counts.items(), key=lambda t: -t[1]))
-    print(f"\nflagged-dim distribution: {dist}")
-    print("omission detection unsolved: the heuristic degenerates to a")
-    print("near-constant flag rather than localizing\n")
+    print(f"\nlocalized {hits_om}/8 omissions   "
+          f"flagged-dim distribution: {dist}")
+    if max(own_shap) < 1e-12:
+        print("the zeroed dimension's own shapley value came out 0 in every")
+        print("run: a zero-weight dimension never changes any coalition, so")
+        print("the fingerprint itself is blind to omissions")
+    if max(counts.values()) >= 5:
+        print("and the flagging heuristic degenerates to a near-constant flag")
+        print("rather than localizing; any hits above are that default landing")
+        print("on the right answer. omission detection remains unsolved")
+    print()
 
 
 if __name__ == "__main__":
