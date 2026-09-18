@@ -3,12 +3,14 @@
 Per-dimension decomposition of the Trajectory Alignment Coefficient (TAC)
 for linear reward functions.
 
-> **Correction, September 2026 — the central claim does not hold.**
-> This repository decomposes TAC across a linear reward's dimensions with an
-> exact Shapley attribution, and reads a negative value as a sign error in that
-> dimension. That reading is wrong, and the headline 8-of-8 localization result
-> below is an artifact of the corruption protocol. The code runs and the numbers
-> reproduce; what changed is what they mean. See **[What is wrong](#what-is-wrong)**.
+> **Correction, September 2026: the central claim does not hold.**
+> When I built this I believed the decomposition worked. After more careful
+> experimentation, I found that it does not, and nothing here should be read as
+> a working diagnostic. The rule the repository is built on, that a negative
+> attribution indicates a sign error, fires on the ground-truth reward itself,
+> and where it does find a flipped sign, plain leave-one-out finds it too with
+> no false alarms. The code runs and the numbers reproduce; what changed is what
+> they mean. See **[What is wrong](#what-is-wrong)**. This line of work is closed.
 > Write-up: [TAC fingerprints](https://pragneshbagary.github.io/blog/alignment-fingerprints.html).
 
 TAC measures how well the trajectory ranking induced by a reward function
@@ -41,10 +43,10 @@ therefore invisible to the scalar metric.
 | crash       | 0.526      | -0.310  | +0.003           | yes       |
 | safe_land   | 0.525      | -0.465  | +0.002           | yes       |
 
-Note the `main_eng` row. `main_eng` is already the most negative dimension at
-the uncorrupted `w_star` itself (-0.0087, +0.0056, -0.0150 across the three
-standardized pools), so that row is the diagnostic returning its default
-answer, not detecting the flip.
+Note the `main_eng` row. `main_eng` is already the minimum at the uncorrupted
+`w_star` itself (-0.009, +0.006, -0.015 across the three standardized pools),
+so that row is the diagnostic returning its default answer, not detecting the
+flip.
 
 ![Correlation sweeps: univariate credit to an irrelevant feature, the fingerprint flag on a spurious reward term, and the identifiability boundary](assets/curves.png)
 
@@ -61,83 +63,113 @@ standard deviation over five generation seeds.
 
 ## What is wrong
 
-Four problems, in descending severity. All four are checkable from files already
-in this repository, or from the scripts here run under a different protocol.
+Everything above was written when I believed the results supported the method.
+This section records what did not survive more careful testing.
 
 **1. The decomposition fails its own null test.** Run the fingerprint on
 `w_star` itself, where TAC is exactly 1.0 and nothing is misspecified. Every
-dimension should be non-negative. Recomputing the Shapley values from the
-saved coalition tables:
+dimension should be non-negative. Across the six configurations (three pools,
+raw and standardized):
 
 | configuration | TAC(w*) | dimensions with F_k < 0 at w* |
 |---------------|--------:|-------------------------------|
-| standardized, pool 1 | 1.0000 | `main_eng` -0.0087 |
-| standardized, pool 3 | 1.0000 | `main_eng` -0.0150 |
-| raw features         | 1.0000 | `d_speed` -0.0525, `d_tilt` -0.0096, `crash` -0.1006 |
+| standardized, pool 1 | 1.0000 | `main_eng` -0.009 |
+| standardized, pool 2 | 1.0000 | none (`main_eng` +0.006 is still the minimum) |
+| standardized, pool 3 | 1.0000 | `main_eng` -0.015 |
+| raw, pool 1 | 1.0000 | `d_speed` -0.052, `d_tilt` -0.010, `crash` -0.101 |
+| raw, pool 2 | 1.0000 | `d_speed` -0.019, `d_tilt` -0.017, `crash` -0.064 |
+| raw, pool 3 | 1.0000 | `d_speed` -0.029, `d_tilt` -0.030, `crash` -0.109 |
 
-Three of four configurations flag a sign error in a reward that has none. The
-raw-feature row is the sharper one: `crash` at -0.1006 is the same number the
-write-up presents as the fingerprint correctly catching the univariate crash
-confound. It is not a correction of the baseline; it is the null test failing.
+Five of six configurations flag a sign error in a reward that has none. On raw
+pool 1, `crash` at -0.101 is the same number the write-up presents as the
+fingerprint correctly handling the univariate crash confound. It is the null
+test failing, not a correction of the baseline.
 
-The conceptual error is a conflation. `F_k` measures how much the term
-`w_k * f_k` changes agreement when added to a coalition. It does not measure
-whether `w_k` has the right sign. A negative `F_k` says the term lowers
-agreement in context, which a correctly specified dimension can do whenever it
-trades off against others. Calling that misspecification requires already
-knowing the right weight, which is what the diagnostic was supposed to tell you.
+The negatives come from low-order coalitions. A Shapley value averages a
+dimension's marginal contribution over every coalition, including the one where
+it enters alone. `crash` alone, with its correct weight of -5, disagrees with the
+labels (about -0.19 under the tau-a form of the score), because crashing
+trajectories fire the engines less and the raw labels mostly reward low engine
+use. Refitting the weights inside each coalition removes every negative, and
+leave-one-out, which only scores a dimension with all others present, raises no
+false alarm on `w_star` on any pool. A negative `F_k` says the term points the
+wrong way when evaluated without the features it is correlated with. It does not
+say `w_k` has the wrong sign.
 
-**2. The localization protocol hands over the answer.** The 8-of-8 result flips
-one dimension of `w_star` and leaves the other seven exactly correct, which is
-not how a hand-designed reward is wrong. Perturbing every dimension by 15-30%
-with one corrupted more severely, at eight dimensions on the real feature
-matrix, this attribution lands at **19-28%** — near chance for eight
-dimensions. Dimensionality is not the cause: the same protocol with synthetic
-independent features and an exact reference scores 100%, and real feature
-correlation costs about nine points. The loss is in the reference.
+**2. The sign-flip result survives, but it is not evidence of a diagnostic.**
+Flipping one dimension and leaving the other seven exact is not how a
+hand-designed reward is wrong, but that is not the problem: with every weight
+jittered by 15% or 30% and one dimension sign-flipped, the argmin rule still
+scores 8/8 on all three standardized pools and 5/8 on all three raw pools. It
+still does not show a useful diagnostic:
 
-**3. It is blind to magnitude errors.** A removal game asks whether a feature is
-useful, not whether its weight is the right size. On a seed sweep where the
-corruption is a magnitude error rather than a sign flip, it scores **0 of 8**.
-This is the more likely failure in practice, since the eight components'
-magnitudes vary considerably.
+- Leave-one-out (drop one term, rescore) localizes the flipped dimension 8/8 on
+  every pool, raw and standardized, with no false alarms on `w_star`. The
+  Shapley rule gets 5/8 on raw features and 2/8 on a second LunarLander pool of
+  480 trajectories. (Tau-a form of the score, which gives the same Shapley
+  localization as tau-b where both were run.)
+- Because the rule fires on correctly specified dimensions, a negative value on
+  a real reward cannot be told apart from a sign error without already knowing
+  `w_star`.
+- The `main_eng` row in the table above is the diagnostic returning its default:
+  `main_eng` is already the minimum at the uncorrupted `w_star` on all three
+  standardized pools (-0.009, +0.006, -0.015).
+- It is blind to magnitude errors by construction. A singleton coalition's value
+  depends only on the sign of its weight, since sign(c x) = sign(x) for c > 0.
+  On a small three-dimensional synthetic check, magnitude corruptions were
+  localized in 0 of 8 seeds. That check was not repeated on LunarLander, but
+  the mechanism does not depend on the data.
 
-**4. Two structural problems with the game.** The empty coalition zeroes every
-weight, so every pair ties and Kendall's tau-b is 0/0; setting `v({}) = 0` is a
-convention, which makes the efficiency property a split of a bounded scalar by
-fiat rather than a measurement. Separately, tau-b's normalizer counts pairs left
-untied by the reward, and zeroing weights manufactures ties, so the denominator
-changes with every coalition and each marginal contribution mixes a real change
-in agreement with a rescaling artifact.
+**3. The structural problems are real but are not the cause.** Setting
+`v({}) = 0` is a convention, but moving `v({})` by Delta shifts every `F_k` by
+exactly -Delta/d, so no ordering or argmin changes. Tau-b's coalition-dependent
+normalizer inflates small coalitions (about 1.27x for single dimensions, gone by
+four), but switching to tau-a leaves the negatives in place. Separately, 50-64%
+of each dimension's per-pair contributions cancel inside its single signed value.
 
-### What replaces it
+**4. The identifiability boundary is weaker than stated.** The crossings in
+`boundary.py` reproduce (about 0.22, 0.41, 0.60, 0.69 for w_B 0.5, 1, 2, 4; the
+0.5 curve is within seed noise of zero, so that crossing is not reliable). But
+`F_B` is the statistic whose sign the null test shows cannot be trusted, so its
+zero crossing marks where one heuristic stops firing, not a limit on what the
+preferences can identify. The claim that past it no diagnostic could separate
+the spurious reward was argued, not shown: in the gridworld the spurious reward
+scores TAC 0.82-0.90 against 1.0 for `w_star`, so the preferences do register
+that it is wrong. What survives is qualitative: the attribution to a spurious
+term drifts from negative to positive as correlation grows, without any alarm.
 
-Stop removing dimensions and start swapping them: set the weights outside `S` to
-a reference `w_star` instead of to zero. The empty coalition is then
-`TAC(w_star)` rather than a tie, no ties are manufactured, and the quantity
-being divided is the alignment deficit `TAC(w) - TAC(w_star)`, which means
-something the naive total does not.
+### What I tried next, and why it is not a fix
 
-That method is better, and its first results were overstated for the same
-reason. A single-coordinate corruption makes every other dimension a literal
-null player, so the attribution is exactly
-`(0, ..., TAC(w) - TAC(w_star), ..., 0)` with a perfect margin on any dataset —
-an algebraic identity, not a detection result. Under the all-dimensions
-protocol it localizes correctly about 75-90% of the time with a good reference,
-and accuracy is governed almost entirely by reference quality rather than by
-dimensionality, feature correlation, or label noise. Below roughly
-`TAC(w_star) = 0.77` the deficit inverts sign and the decomposition explains a
-deficit that does not exist, so held-out `TAC(w_star)` has to be reported as a
-gate before any attribution is read.
+A swap-to-reference game: set the weights outside `S` to a reference `w_star`
+instead of zero, so the empty coalition scores `TAC(w_star)` and the total is
+the deficit `TAC(w) - TAC(w_star)`. Cleaner, but not a working method:
+
+- With the exact `w_star` it localized 91% of cases on the real feature
+  geometry, but with the exact `w_star` known, a coordinate-wise comparison finds
+  the corrupted dimension directly (the corruptions, x-2 or x6, dwarf the 15-30%
+  jitter).
+- With a fitted reference, the only kind a practitioner has, it fell to 24/32
+  (75%) even at reference TAC 0.99, and to 17/32 (53%) with a weaker one. Below
+  a reference TAC of about 0.77 the deficit changes sign.
+- None of it was run on human preferences; the human LunarLander preferences it
+  was meant for are not public.
 
 ### What still stands
 
-The feature-scale finding (on raw features the two engine dimensions absorb 0.82
-of the attribution mass while the scalar TAC reads 1.0), the identifiability
-boundary under correlation and its dependence on the magnitude of the spurious
-term, the structural blindness to omitted terms, the failure of the
-univariate-gap heuristic, and that greedy search beats the fingerprint as a
-repair policy on this benchmark. None of these depend on the decision rule.
+- The feature-scale observation: raw engine features are summed step counts with
+  standard deviations two to three orders of magnitude above the rest, so the
+  raw labeler is dominated by engine terms and standardization matters. The 0.82
+  attribution share is not a reliable measure of it (0.60 with per-coalition
+  refit, about 0.54 once cancellation is separated out, 0.95 on a larger pool).
+- The failure of the univariate-gap heuristic for omissions.
+- Label-noise robustness is a (1 - 2p) property of any rank-based method.
+- Greedy search beats the fingerprint as a repair policy on this benchmark.
+- Blindness to omitted terms, though close to trivial: an omitted weight gets
+  exactly zero, which says no more than reading the weight vector.
+
+Downgraded: Soft-TAC fits at TAC around 0.99 sit at cosine 0.70-0.96 from
+`w_star` across standardized pools. That is one seed per pool, and expected,
+since preferences only constrain a linear reward to a cone of directions.
 
 ## Contents
 
